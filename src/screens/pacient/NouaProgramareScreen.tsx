@@ -10,7 +10,7 @@ import 'dayjs/locale/ro';
 import isBetween from 'dayjs/plugin/isBetween';
 import {
   getLocatii, getMediciFiltered, getProgrameMedic,
-  getProgramariMedicZi, createAppointment,
+  getProgramariMedicZi, createAppointment, updateProgramare,
 } from '../../api/entities';
 import client from '../../api/client';
 import { useAuth } from '../../context/AuthContext';
@@ -302,10 +302,17 @@ export default function NouaProgramareScreen() {
         clinicaId: selectedClinica.id,
       };
 
-      await createAppointment(payload);
-      Alert.alert('Succes!', 'Programarea a fost înregistrată cu succes.', [
-        { text: 'OK', onPress: () => navigation.goBack() },
-      ]);
+      if (rescheduleId) {
+        await updateProgramare(rescheduleId, { ...payload, id: rescheduleId });
+        Alert.alert('Succes!', 'Programarea a fost reprogramată cu succes.', [
+          { text: 'OK', onPress: () => navigation.goBack() },
+        ]);
+      } else {
+        await createAppointment(payload);
+        Alert.alert('Succes!', 'Programarea a fost înregistrată cu succes.', [
+          { text: 'OK', onPress: () => navigation.goBack() },
+        ]);
+      }
     } catch {
       Alert.alert('Eroare', 'Nu s-a putut crea programarea. Încearcă din nou.');
     } finally {

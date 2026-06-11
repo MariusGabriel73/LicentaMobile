@@ -68,6 +68,20 @@ export const createRaport = (d: IRaportProgramare) => client.post<IRaportProgram
 export const updateRaport = (id: number, d: IRaportProgramare) => client.put<IRaportProgramare>(`/api/raport-programares/${id}`, d).then(r => r.data);
 export const deleteRaport = (id: number) => client.delete(`/api/raport-programares/${id}`);
 
+// Doze medicament
+export interface IMedicationDose {
+  id: number;
+  fisaMedicalaId: number;
+  medicament: string;
+  oraPlanificata: string;
+  oraConfirmata?: string;
+  status: 'PENDING' | 'TAKEN' | 'MISSED';
+}
+export const getMedicationDoses = (pacientId: number) =>
+  client.get<IMedicationDose[]>(`/api/medication-doses/pacient/${pacientId}`).then(r => r.data);
+export const confirmMedicationDose = (doseId: number) =>
+  client.patch<IMedicationDose>(`/api/medication-doses/${doseId}/confirm`).then(r => r.data);
+
 // Analize
 export const getMyAnalize = () => client.get<IRezultatAnaliza[]>('/api/analize/rezultate').then(r => r.data);
 export const getAnalizePacient = (pacientId: number) => client.get<IRezultatAnaliza[]>(`/api/analize/rezultate/pacient/${pacientId}`).then(r => r.data);

@@ -1,9 +1,9 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useState } from 'react';
 import {
   View, Text, TouchableOpacity, StyleSheet, Alert,
   ActivityIndicator, RefreshControl, SectionList,
 } from 'react-native';
-import { useNavigation } from '@react-navigation/native';
+import { useNavigation, useFocusEffect } from '@react-navigation/native';
 import { Ionicons } from '@expo/vector-icons';
 import dayjs from 'dayjs';
 import 'dayjs/locale/ro';
@@ -18,7 +18,7 @@ const LUNI = ['Ian','Feb','Mar','Apr','Mai','Iun','Iul','Aug','Sep','Oct','Nov',
 
 function statusColor(s?: string) {
   if (s === 'ACTIVA') return C.primary;
-  if (s === 'FINALIZATA') return C.green;
+  if (s === 'FINALIZATA') return C.text2;
   if (s === 'ANULATA') return C.text2;
   return C.text2;
 }
@@ -42,7 +42,7 @@ export default function ToateProgramarileScreen() {
     catch {} finally { setLoading(false); setRefreshing(false); }
   }, [pacient?.id]);
 
-  useEffect(() => { load(); }, [pacient?.id]);
+  useFocusEffect(useCallback(() => { load(); }, [load]));
 
   const now = new Date();
   const active = programari
@@ -129,7 +129,7 @@ function ApptCard({ p, isActive, onCancel, onReschedule }: {
 
   return (
     <View style={[styles.card, !isActive && styles.cardMuted]}>
-      <View style={[styles.accent, { backgroundColor: col }]} />
+      <View style={[styles.accent, { backgroundColor: p.status === 'ANULATA' ? C.text2 : C.primary }]} />
       <View style={styles.dateCol}>
         {dt ? (
           <>

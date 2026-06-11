@@ -1,13 +1,15 @@
-import React, { useCallback, useEffect, useLayoutEffect, useState } from 'react';
+import React, { useCallback, useLayoutEffect, useState } from 'react';
 import {
   View, Text, TouchableOpacity, StyleSheet, ScrollView,
   ActivityIndicator, RefreshControl, Alert,
 } from 'react-native';
-import { useNavigation } from '@react-navigation/native';
+import { useNavigation, useFocusEffect } from '@react-navigation/native';
 import { Ionicons } from '@expo/vector-icons';
 import dayjs from 'dayjs';
 import 'dayjs/locale/ro';
-import { getProgramariPacient, cancelAppointment } from '../../api/entities';
+import { getProgramariPacient, cancelAppointment, getMedicationDoses, confirmMedicationDose, type IMedicationDose } from '../../api/entities';
+import * as Notifications from 'expo-notifications';
+import { requestNotificationPermission, scheduleMedicationReminders } from '../../notifications/medicationReminders';
 import { useAuth } from '../../context/AuthContext';
 import { C, RADIUS, SHADOW } from '../../theme';
 import type { IProgramare } from '../../types';
@@ -30,7 +32,7 @@ function getWeekDays(base: Date): Date[] {
 
 function statusColor(status?: string) {
   if (status === 'ACTIVA') return C.primary;
-  if (status === 'FINALIZATA') return C.green;
+  if (status === 'FINALIZATA') return C.text2;
   return C.text2;
 }
 
@@ -47,8 +49,10 @@ export default function PacientHomeScreen() {
   const [weekDays, setWeekDays] = useState(getWeekDays(new Date()));
   const [selectedDate, setSelectedDate] = useState(new Date());
   const [programari, setProgramari] = useState<IProgramare[]>([]);
+  const [doze, setDoze] = useState<IMedicationDose[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [confirmingId, setConfirmingId] = useState<number | null>(null);
 
   const prenume = account?.firstName ?? account?.login ?? 'Pacient';
 
@@ -68,11 +72,40 @@ export default function PacientHomeScreen() {
 
   const load = useCallback(async () => {
     if (!pacient?.id) return;
-    try { setProgramari(await getProgramariPacient(pacient.id)); }
-    catch {} finally { setLoading(false); setRefreshing(false); }
+    try {
+      const [prog, dz] = await Promise.all([
+        getProgramariPacient(pacient.id),
+        getMedicationDoses(pacient.id),
+      ]);
+      setProgramari(prog);
+      setDoze(dz);
+      // Programează notificări locale pentru dozele viitoare
+      const hasPermission = await requestNotificationPermission();
+      if (hasPermission) await scheduleMedicationReminders(dz);
+    } catch {} finally { setLoading(false); setRefreshing(false); }
   }, [pacient?.id]);
 
-  useEffect(() => { load(); }, [pacient?.id]);
+  const handleConfirmDose = async (dose: IMedicationDose) => {
+    setConfirmingId(dose.id);
+    try {
+      await confirmMedicationDose(dose.id);
+      const updatedDoze = doze.map(d => d.id === dose.id ? { ...d, status: 'TAKEN' as const } : d);
+      setDoze(updatedDoze);
+      // Anulează notificarea pentru doza confirmată și reprogramează restul
+      const scheduled = await Notifications.getAllScheduledNotificationsAsync();
+      const doseNotif = scheduled.find(n => n.content.data?.doseId === dose.id);
+      if (doseNotif) await Notifications.cancelScheduledNotificationAsync(doseNotif.identifier);
+    } catch {
+      Alert.alert('Eroare', 'Nu s-a putut confirma doza.');
+    } finally {
+      setConfirmingId(null);
+    }
+  };
+
+  useFocusEffect(useCallback(() => { load(); }, [load]));
+
+  const todayDoze = doze.filter(d => dayjs(d.oraPlanificata).isSame(dayjs(), 'day'))
+    .sort((a, b) => a.oraPlanificata.localeCompare(b.oraPlanificata));
 
   const daysWithAppt = new Set(
     programari.filter(p => p.status === 'ACTIVA' && p.dataProgramare)
@@ -173,6 +206,73 @@ export default function PacientHomeScreen() {
         </View>
       </View>
 
+      {/* ── Tratamentul zilnic ── */}
+      {todayDoze.length > 0 && (
+        <View style={styles.treatCard}>
+          <View style={styles.treatHeader}>
+            <View style={styles.treatIconBox}>
+              <Ionicons name="medical" size={16} color={C.primary} />
+            </View>
+            <Text style={styles.treatTitle}>Tratamentul de azi</Text>
+            <Text style={styles.treatPct}>
+              {todayDoze.filter(d => d.status === 'TAKEN').length}/{todayDoze.length} doze
+            </Text>
+          </View>
+
+          {/* bară progres */}
+          <View style={styles.treatProgressBg}>
+            <View
+              style={[
+                styles.treatProgressFill,
+                {
+                  width: `${(todayDoze.filter(d => d.status === 'TAKEN').length / todayDoze.length) * 100}%` as any,
+                },
+              ]}
+            />
+          </View>
+
+          <View style={{ gap: 8, marginTop: 12 }}>
+            {todayDoze.map(dose => {
+              const taken = dose.status === 'TAKEN';
+              const missed = dose.status === 'MISSED';
+              const accentCol = taken ? C.green : missed ? C.red : C.text2;
+              return (
+                <View key={dose.id} style={[styles.doseRow, taken && styles.doseRowTaken]}>
+                  <Ionicons
+                    name={taken ? 'checkmark-circle' : missed ? 'close-circle' : 'time-outline'}
+                    size={20}
+                    color={accentCol}
+                  />
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.doseName, taken && styles.doseNameTaken]} numberOfLines={1}>
+                      {dose.medicament}
+                    </Text>
+                    <Text style={[styles.doseTime, { color: taken ? C.text2 : accentCol }]}>
+                      {dayjs(dose.oraPlanificata).format('HH:mm')}
+                      {taken && dose.oraConfirmata ? ` · luat la ${dayjs(dose.oraConfirmata).format('HH:mm')}` : ''}
+                    </Text>
+                  </View>
+                  {!taken && !missed && (
+                    <TouchableOpacity
+                      style={styles.doseBtn}
+                      onPress={() => handleConfirmDose(dose)}
+                      disabled={confirmingId === dose.id}
+                      activeOpacity={0.75}
+                    >
+                      {confirmingId === dose.id
+                        ? <ActivityIndicator size="small" color={C.white} />
+                        : <Text style={styles.doseBtnText}>Am luat</Text>
+                      }
+                    </TouchableOpacity>
+                  )}
+                  {taken && null}
+                </View>
+              );
+            })}
+          </View>
+        </View>
+      )}
+
       {/* ── Ziua selectată ── */}
       <View style={styles.sectionRow}>
         <Text style={styles.sectionLabel}>
@@ -221,7 +321,7 @@ function ApptCard({ p, onCancel, onReschedule }: {
 
   return (
     <View style={styles.apptCard}>
-      <View style={[styles.apptAccent, { backgroundColor: col }]} />
+      <View style={[styles.apptAccent, { backgroundColor: p.status === 'ANULATA' ? C.text2 : C.primary }]} />
       <View style={styles.apptLeft}>
         {dt && (
           <View style={styles.apptDate}>
@@ -329,5 +429,39 @@ const styles = StyleSheet.create({
     backgroundColor: C.bg, paddingVertical: 9, alignItems: 'center',
   },
   actionBtnText: { fontSize: 12, fontWeight: '700', color: C.text },
+
+  treatCard: {
+    backgroundColor: C.white, borderRadius: RADIUS.lg,
+    borderWidth: 1, borderColor: C.border,
+    padding: 16, marginBottom: 24, ...SHADOW.card,
+  },
+  treatHeader: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 10 },
+  treatIconBox: {
+    width: 30, height: 30, borderRadius: 8, backgroundColor: C.primaryLight,
+    alignItems: 'center', justifyContent: 'center',
+  },
+  treatTitle: { flex: 1, fontSize: 15, fontWeight: '700', color: C.text },
+  treatPct: { fontSize: 13, fontWeight: '700', color: C.primary },
+  treatProgressBg: { height: 6, backgroundColor: C.border, borderRadius: RADIUS.pill, overflow: 'hidden' },
+  treatProgressFill: { height: 6, backgroundColor: C.primary, borderRadius: RADIUS.pill },
+
+  doseRow: {
+    flexDirection: 'row', alignItems: 'center', gap: 10,
+    backgroundColor: C.bg, borderRadius: RADIUS.sm, padding: 10,
+  },
+  doseRowTaken: { opacity: 0.6 },
+  doseName: { fontSize: 13, fontWeight: '700', color: C.text },
+  doseNameTaken: { textDecorationLine: 'line-through', color: C.text2 },
+  doseTime: { fontSize: 11, fontWeight: '600', marginTop: 1 },
+  doseBtn: {
+    backgroundColor: C.primary, borderRadius: RADIUS.sm,
+    paddingHorizontal: 12, paddingVertical: 7, minWidth: 70, alignItems: 'center',
+  },
+  doseBtnText: { fontSize: 12, fontWeight: '700', color: C.white },
+  doseTakenBadge: {
+    backgroundColor: C.greenLight, borderRadius: RADIUS.pill,
+    paddingHorizontal: 10, paddingVertical: 4,
+  },
+  doseTakenText: { fontSize: 11, fontWeight: '700', color: C.green },
 
 });
